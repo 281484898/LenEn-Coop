@@ -1,0 +1,5 @@
+/build-*/
+/zig-cache/
+.zig-cache/
+Controls.ini
+*.pdb

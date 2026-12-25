@@ -1,0 +1,118 @@
+using System;
+using System.IO;
+using System.Diagnostics;
+using System.Windows.Forms;
+using System.Threading;
+
+static class Launch {
+ public static readonly string Root=Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\')).FullName;
+ const string Save=@"save_dat\save_Le03_1_10.led";
+ static void Mirror(string src,string dst){
+   Directory.CreateDirectory(dst);
+   foreach(string f in Directory.GetFiles(src)){
+     var g=Path.Combine(dst,Path.GetFileName(f));
+     if(!File.Exists(g)||File.GetLastWriteTimeUtc(f)!=File.GetLastWriteTimeUtc(g)||new FileInfo(g).Length!=new FileInfo(f).Length)File.Copy(f,g,true);
+   }
+   foreach(string d in Directory.GetDirectories(src))Mirror(d,Path.Combine(dst,Path.GetFileName(d)));
+ }
+ public static void Config(){
+    Process.Start(new ProcessStartInfo(Path.Combine(Root,"le03_config.exe")){WorkingDirectory=Root,UseShellExecute=false});
+ }
+ public static byte[] Progress(){
+    var flags=new byte[280];string path=Path.Combine(Root,Save);
+    if(File.Exists(path)){
+      byte[] data=File.ReadAllBytes(path);
+      if(data.Length!=0x3390)throw new IOException("原版存档长度异常，请检查版本。");
+      for(int i=0;i<280;i++){
+        int off=0x2dd1+i;
+        flags[i]=(byte)(data[off]==0?0:1);
+      }
+    }else for(int i=0;i<280;i+=10)flags[i]=1;
+    return flags;
+ }
+ public static Process Start(string room,string local,bool solo,string menu=null,bool quiet=false){
+    string dir=Path.GetFullPath("Game");
+    Directory.CreateDirectory(dir);
+    Directory.CreateDirectory(@"Game\save_dat");Directory.CreateDirectory(@"Game\replay_dat");
+    if(solo)File.WriteAllText(@"Game\solo.flag","");
+    LeBuild.Make(Root,dir,true,quiet);
+    // Le03 also checks for the original filename under its working directory.
+    File.Copy(LeBuild.Source(Root),Path.Combine(dir,"Le03.exe"),true);
+    File.Copy("LeCoop.dll",@"Game\LeCoop.dll",true);
+    foreach(string name in new[]{"text_img","text_dat"})Mirror(Path.Combine(Root,name),Path.Combine(dir,name));
+    string dat=Path.Combine(Root,"dat.led"),to=Path.Combine(dir,"dat.led");
+    if(!File.Exists(to)||File.GetLastWriteTimeUtc(dat)!=File.GetLastWriteTimeUtc(to)||new FileInfo(dat).Length!=new FileInfo(to).Length)File.Copy(dat,to,true);
+    foreach(string item in new[]{Save,@"save_dat\save_config_03_1_10.led"}){
+       string from=Path.Combine(Root,item),dest=Path.Combine(dir,item);
+       if(File.Exists(from)&&(!solo||item!=Save||!File.Exists(dest)))File.Copy(from,dest,true);
+    }
+    var si=new ProcessStartInfo(Path.Combine(dir,"Le03Coop.exe")){WorkingDirectory=dir,UseShellExecute=false};
+    foreach(string s in new[]{"LEN_LOCAL","LEN_ROOM","LEN_PILOT","LEN_MENU"})si.EnvironmentVariables.Remove(s);
+    si.EnvironmentVariables.Remove("LEN_CHECK");
+    if(quiet){
+       si.EnvironmentVariables["LEN_CHECK"]="1";
+       si.WindowStyle=ProcessWindowStyle.Hidden;
+    }
+    if(menu!=null)si.EnvironmentVariables["LEN_MENU"]=menu;
+    if(local!=null)si.EnvironmentVariables["LEN_LOCAL"]=local;
+    if(room!=null)si.EnvironmentVariables["LEN_ROOM"]=@"Local\LenCoop_"+room;
+    string pilot=Path.Combine(Root,@"LenPilot03\LePilot.dll");
+    if(File.Exists(pilot)){
+       si.EnvironmentVariables["LEN_PILOT"]=pilot;
+       string config=Path.Combine(Root,@"LenPilot03\Pilot.ini");
+       if(File.Exists(config))File.Copy(config,Path.Combine(dir,"Pilot.ini"),true);
+    }else if(solo)throw new IOException("缺少 LenPilot03\\LePilot.dll，请重新解压。");
+    return Process.Start(si);
+ }
+ public static string Result(int code){
+    switch(code){
+      case 0:return "游戏已结束。";
+      case 28:return "房间界面超时，请重新打开联机入口。";
+      case 29:return "无法找到游戏窗口。";
+      case 27:return "可选模块加载失败，请检查解压是否完整及安装路径长度。";
+      case 25:return "队友退出或 45 秒内没有收到同步帧，请重新组队。";
+      case 26:return "战斗数据不同步，请核对游戏和联机版本。";
+      default:return "游戏退出，错误码 0x"+code.ToString("X8")+"。请核对游戏目录和版本。";
+    }
+ }
+ // Process.MainWindowHandle excludes hidden windows. Inspect our test child only.
+ delegate bool Visit(IntPtr h,IntPtr arg);
+ [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool EnumWindows(Visit visit,IntPtr arg);
+ [System.Runtime.InteropServices.DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
+ [System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)] static extern int GetWindowText(IntPtr h,System.Text.StringBuilder text,int count);
+ [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PostMessage(IntPtr h,int message,IntPtr w,IntPtr l);
+ public static string TestWindow(Process p,bool close=false){
+    string title="";int id=p.Id;
+    EnumWindows(delegate(IntPtr h,IntPtr unused){
+       int owner;GetWindowThreadProcessId(h,out owner);if(owner!=id)return true;
+       var buf=new System.Text.StringBuilder(256);GetWindowText(h,buf,256);
+       if(!buf.ToString().Contains("Len"))return true;
+       title=buf.ToString();if(close)PostMessage(h,16,IntPtr.Zero,IntPtr.Zero);
+       return false;
+    },IntPtr.Zero);
+    return title;
+ }
+ public static int Smoke(bool solo){
+   using(Process p=Start(null,solo?"1,1,2":"2,33,4",solo,null,true)){
+     try{
+     string marker=solo?"LenPilot03":"LenCoop";int time=Environment.TickCount;
+     while(!p.HasExited&&(uint)(Environment.TickCount-time)<12000){Thread.Sleep(300);p.Refresh();if(p.HasExited)return 1;if(TestWindow(p).Contains(marker))break;}
+     if(p.HasExited||!TestWindow(p).Contains(marker))return 1;
+     Thread.Sleep(3500);p.Refresh();if(p.HasExited||!p.Responding)return 2;
+     File.WriteAllText("check.txt",TestWindow(p));
+     TestWindow(p,true);return p.WaitForExit(6000)?p.ExitCode:3;
+     }finally{if(!p.HasExited){TestWindow(p,true);if(!p.WaitForExit(3000))p.Kill();}}
+   }
+ }
+#if SOLO
+ [STAThread] static int Main(string[] args){
+   Environment.CurrentDirectory=AppDomain.CurrentDomain.BaseDirectory;
+   try{
+     using(new FileStream("play.lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None)){
+       if(args.Length==1&&args[0]=="--check")return Smoke(true);
+       using(Process p=Start(null,"1,1,2",true)){p.WaitForExit();if(p.ExitCode!=0)MessageBox.Show(Result(p.ExitCode));return p.ExitCode;}
+     }
+   }catch(Exception e){MessageBox.Show(e.Message,"灵烈传 · 走位测试");return 1;}
+ }
+#endif
+}
