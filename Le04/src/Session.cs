@@ -10,7 +10,7 @@ public sealed class Session : IDisposable {
     public bool Shared=true;
     public int[] choices=new int[4];
     public string[] Names=new string[0];
-    const string Tag="le04-120f-3";
+    const string Tag="le04-120f-4";
     // Zero is the lobby's automatic option. Only concrete half-units go into a game.
     internal static int ResolveHp(int setting,int players){
         return setting==0?2*Math.Max(1,Math.Min(players,4)):setting;

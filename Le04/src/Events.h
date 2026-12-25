@@ -59,8 +59,31 @@ EXPORT void THIS LeEvents(Obj w){
 EXPORT void THIS LeCell(Obj w,int a,int b){
  if(net){cellNo++;reseed(keyFor(w,0x43454c4cu));}
  ((void(THIS*)(Obj,int,int))A(0x63fe20))(w,a,b);
+ if(leader&&pl[leader])refreshAim(w);
  if(net){
    trace("cell %u stage%d y%d x%d type%d event%x/%x\n",cellNo,INT(w,0x30),INT(w,0xa8),INT(w,0xac),INT(w,0x4c),eventsOf(w),masksOf(w));
    reseed(keyFor(w,0x47414d45u));
  }
+}
+
+// Event 31 rolls a direction late, outside the sub-event lottery. Give the
+// native 0..100 thresholds a stable roll for this cell on every peer.
+EXPORT int LeFork(int limit){
+ if(!net||!world||limit!=100)return ((int(*)(int))A(0x6a1e50))(limit);
+ unsigned value=keyFor(world,0x524f5554u)%101u;
+ trace("horse cell %u roll %u\n",cellNo,value);
+ return (int)value;
+}
+// The game shares its random generator with visual effects. Preserve the
+// complete native stream (cursor, initialization flag and two 624-word
+// tables) across display and input calls on the supported 1.20f build.
+static unsigned battleRandom[2+624*2];
+static int haveRandom;
+static void nextBattle(Obj w){
+ if(!net)return;
+ if(haveRandom)memcpy(A(0x107e4d0),battleRandom,sizeof(battleRandom));
+ else reseed(keyFor(w,0x4241544cu));
+}
+static void saveBattle(void){
+ if(net){memcpy(battleRandom,A(0x107e4d0),sizeof(battleRandom));haveRandom=1;}
 }

@@ -298,10 +298,11 @@ EXPORT void THIS LeInput(Obj o){
 #endif
 }
 #include "Grazes.h"
+static void refreshAim(Obj w);
 #include "Events.h"
 EXPORT Obj THIS LeConstruct(Obj w){
  if(n>1){
-    roundNo++;cellNo=0;INT(A(0x2fb2f24),0)=seed;
+    roundNo++;cellNo=0;haveRandom=0;INT(A(0x2fb2f24),0)=seed;
     if(picks[0]!=4095)for(int j=0;j<3;j++)INT(A(0x2fb2f10),j*4)=((picks[0]>>(j*4))&15)-1;
  }
 #ifdef QA
@@ -318,8 +319,9 @@ EXPORT int LeSeed(int old){
  return ((int(*)(int))A(0x6a2850))(old);
 }
 typedef Obj(THIS *CreateFn)(Obj,Obj,int,int,int,int,int);
+static unsigned revivals;
 EXPORT Obj THIS LeCreate(Obj o,Obj rect,int a,int b,int c,int d,int e){
- resetGrazes();steps=0;autoDir=-1;hash=teamScore=cool=leader=0;memset(cast,0,sizeof(cast));
+ revivals=0;resetGrazes();steps=0;autoDir=-1;hash=teamScore=cool=leader=0;memset(cast,0,sizeof(cast));
  trace("make %d %d %d %d %d\n",a,b,c,d,e);
  for(int i=0;i<n;i++){
  Obj q=i?((Obj(*)(int))A(0x864674))(0x520):o;
@@ -340,21 +342,63 @@ EXPORT void THIS LeEnd(Obj p){
 }
 EXPORT void THIS LeWorld(Obj w){world=w;
  int credits=INT(BODY(pl[0]),0xa0),before=INT(w,0x7af8);
+ nextBattle(w);
  N(0x6542d0,w);
+ saveBattle();
 #ifdef QA
  if(INT(w,0x7af8)!=before)trace("scene %d->%d s%d credits%d->%d\n",before,INT(w,0x7af8),steps,credits,INT(BODY(pl[0]),0xa0));
 #endif
  if(n<2)return;
  if(before==7&&INT(BODY(pl[0]),0xa0)==credits-1){
   for(int i=0;i<n;i++){out[i]=0;pl[i][0x49a]=0;STATE(pl[i])=8;INT(BODY(pl[i]),0xa0)=credits-1;SCORE(pl[i])=0;cast[i]=0;}
-  leader=teamScore=0;trace("continued %d\n",credits-1);
+  revivals=0;leader=teamScore=0;trace("continued %d\n",credits-1);
  }
+}
+static void localPanel(Obj w){
  Obj panel=PTR(w,20),q=pl[me],b=BODY(q);
  INT(panel,0x18)=LIFE(q);INT(panel,0x1c)=INT(b,0xbc);INT(panel,32)=HP(q);INT(panel,36)=INT(b,0xb8);INT(panel,40)=SH(q);INT(panel,44)=INT(b,0xc4);
  INT(panel,48)=((int(THIS*)(Obj))A(0x639a40))(q);
  ((void(THIS*)(Obj,Obj))A(0x63bed0))(panel,b+96);
  INT(panel,0x5c)=INT(b,0x90);INT(panel,0x94)=POW(q);INT(panel,0x98)=INT(b,0xa8);INT(panel,0x9c)=INT(b,0xac);INT(panel,0xa0)=INT(b,0x5c);
  }
+// Discard projectiles in this ship's own pool. A frozen shot must not
+// resume damaging enemies when the player comes back.
+static void retire(int i){
+ Obj q=pl[i],pool=PTR(q,8);
+ out[i]=1;cast[i]=0;q[0x49a]=0;BODY(q)[0xb0]=0;
+ if(pool)for(Obj r=PTR(pool,0x1b0);r<PTR(pool,0x1b4);r+=4){
+    Obj shot=BODY(r);
+    if(shot&&BODY(shot))INT(BODY(shot),8)=0;
+ }
+}
+static Obj targetPoint(Obj p){
+ return p[0x4e8]&&PTR(p,0x4f0)?PTR(p,0x4f0):POS(p);
+}
+// During a cell transition the native enemy update can be skipped.
+// Hand over its cached target immediately, even on those frames.
+static void refreshAim(Obj w){
+ if(n<2||out[leader])return;
+ Obj point=targetPoint(pl[leader]);
+ if(INT(w,0x4c)==1)PTR(PTR(w,8),0x1c)=point;
+ else if(INT(w,0x4c)==0)PTR(PTR(w,4),0x2cc)=point;
+}
+static void chooseLeader(void){
+ leader=0;
+ for(int i=0;i<n;i++)if(!out[i]){leader=i;break;}
+}
+// A pickup may occur halfway through the rotating collision pass.
+// Commit all revivals at its end, with the correct ship and input bound.
+static void finishRevivals(Obj w){
+ if(!revivals)return;
+ for(int i=0;i<n;i++)if(revivals&(1u<<i)){
+    Obj q=pl[i];slot=i;PTR(w,0)=q;setpad(i);
+    N(0x61fff0,q);
+    HP(q)=INT(BODY(q),0xb8);SH(q)=INT(BODY(q),0xc4);
+    out[i]=0;q[0x49a]=0;cast[i]=0;
+    trace("revive %d step%d\n",i,steps);
+ }
+ revivals=0;chooseLeader();refreshAim(w);slot=0;PTR(w,0)=pl[0];setpad(0);
+}
 EXPORT void THIS LeMove(Obj p){
  steps++;
  int first=n;
@@ -369,9 +413,9 @@ EXPORT void THIS LeMove(Obj p){
  if(getenv("LEN_QA_KO")&&steps==300+240*i){q[0x49a]=1;LIFE(q)=0;HP(q)=0;SH(q)=0;STATE(q)=8;}
 #endif
  if(i&&BODY(q)[0xb0])PTR(world,8)[0x108]=1;
- if(n>1&&q[0x49a]){out[i]=1;q[0x49a]=0;trace("out %d step%d\n",i,steps);}else if(i<first)first=i;
+ if(n>1&&q[0x49a]){retire(i);trace("out %d step%d\n",i,steps);}else if(i<first)first=i;
  }
- if(n>1){PTR(world,0)=p;setpad(0);leader=first<n?first:0;if(first==n)p[0x49a]=1;}
+ if(n>1){PTR(world,0)=p;setpad(0);int old=leader;leader=first<n?first:0;if(first==n)p[0x49a]=1;else if(leader||old!=leader)refreshAim(world);}
 }
 EXPORT void THIS LeHit(Obj w){
  if(n>1){
@@ -407,6 +451,14 @@ EXPORT void THIS LeHit(Obj w){
  teamScore=sum<0?0:sum>999999999?999999999:(int)sum;
  for(int j=0;j<n;j++)SCORE(pl[j])=teamScore;
  }
+ finishRevivals(w);
+ if(net){
+    h=h*31+leader;
+    for(int j=0;j<n;j++){
+      h=h*31+out[j];h=h*31+LIFE(pl[j]);h=h*31+STATE(pl[j]);
+      h=h*31+HP(pl[j]);h=h*31+SH(pl[j]);
+    }
+ }
  hash=h;autoDir=-1;
  if(usePilot&&!out[me]&&INT(w,0x7af8)==2){
  int ahead=0,cmd[8]={0};
@@ -423,6 +475,12 @@ EXPORT void THIS LeHit(Obj w){
  autoDir=steer(w,pl[me],ahead,(input[me]&128)!=0,steps);
  }
 }
+// The engine submits the host's three effect layers before LeDraw.
+EXPORT void THIS LeFx(Obj q){if(!out[0])N(0x629080,q);}
+EXPORT void THIS LeFire(Obj pool,int a,int b){
+ if(!out[0])((void(THIS*)(Obj,int,int))A(0x62b310))(pool,a,b);
+}
+EXPORT void THIS LeAux(Obj q){if(!out[0])N(0x5a33a0,q);}
 EXPORT int LeAlpha(int mode,int alpha){return ((int(*)(int,int))A(0x67ef60))(guestDraw&&!mode?1:mode,guestDraw?(mode?alpha*45/100:115):alpha);}
 EXPORT void THIS LeDraw(Obj p){
  for(int i=0;i<n;i++){
@@ -437,7 +495,7 @@ EXPORT void THIS LePickup(Obj p,int type){
  for(int i=0;i<n;i++){
  Obj q=pl[i];int old=SCORE(q),life=LIFE(q);((void(THIS*)(Obj,int))A(0x621d50))(q,type);
  if(q!=p)SCORE(q)=old;
- if(out[i]&&LIFE(q)>life){LIFE(q)--;out[i]=0;q[0x49a]=0;N(0x61fff0,q);HP(q)=INT(BODY(q),0xb8);SH(q)=INT(BODY(q),0xc4);trace("revive %d\n",i);}
+ if(out[i]&&LIFE(q)>life&&!(revivals&(1u<<i))){LIFE(q)--;revivals|=1u<<i;}
 
  }
 }
@@ -463,6 +521,17 @@ EXPORT void THIS LeRoute(Obj w){
 #endif
 }
 EXPORT void THIS LeBomb(Obj p){for(int j=0;j<n;j++)if(!out[j])N(0x625fb0,pl[j]);}
+EXPORT void THIS LeEnemies(Obj m){
+ if(leader)PTR(m,0x2cc)=targetPoint(pl[leader]);
+ N(0x5d3f90,m);
+}
+EXPORT Obj THIS LeLock(Obj p){
+ if(leader){
+   p=pl[leader];
+   PTR(PTR(world,8),0x1c)=targetPoint(p);
+ }
+ return ((Obj(THIS*)(Obj))A(0x6390e0))(p);
+}
 EXPORT void THIS LeBoss(Obj m){
  Obj b=BODY(m);int old=INT(b,84),hp=INT(b,88),phase=INT(b,68);
  N(0x44bd70,m);b=BODY(m);
@@ -508,7 +577,19 @@ EXPORT void THIS LeItems(Obj m){
 }
 
 EXPORT void THIS LeScene(Obj w){
+ // Local gauges belong to rendering only. Never feed one seat's HUD
+ // back into the shared world update, including the game-over transition.
+ Obj panel=PTR(w,20);
+ int local=n>1&&me&&pl[me]&&panel&&INT(w,0x7af8)==2;
+ unsigned char gauges[0x48],power[0x10];
+ if(local){
+   memcpy(gauges,panel+0x18,sizeof(gauges));memcpy(power,panel+0x94,sizeof(power));
+   localPanel(w);
+ }
  N(0x64f630,w);
+ if(local){
+   memcpy(panel+0x18,gauges,sizeof(gauges));memcpy(panel+0x94,power,sizeof(power));
+ }
  if(n<2||!pl[0]||INT(w,0x7af8)!=2)return;
  static int font=-1;
  if(font<0)font=((int(*)(const wchar_t*,int,int,int,int,int,int,int))A(0x691f00))(L"Consolas",13,5,3,-1,1,0,-1);
