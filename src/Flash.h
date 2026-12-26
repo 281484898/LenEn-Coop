@@ -1,18 +1,22 @@
 // The wire code for a flash is X plus all four directions (impossible
 // movement). Never place that X into the game's regular input buffer.
 #define CAST_CODE 47
-static int request[4],channel[4];
+static int request[4],channel[4],cool,enableFlash=1;
 static int currentSeat,flashCount;
 static int flashReady(Obj p){
  return p&&BODY(p)&&STATE(p)==0&&INT(BODY(p),0x6c)==6000&&
     !BODY(p)[0x68]&&!p[0x244]&&!INT(p,0x28);
 }
 static void clearFlash(void){
- memset(channel,0,sizeof(channel));memset(request,0,sizeof(request));
+ memset(channel,0,sizeof(channel));memset(request,0,sizeof(request));cool=0;
 }
-// Keep the reserved network code out of ordinary keyboard input.
-static int wireInput(int v){
- return (v&CAST_CODE)==CAST_CODE?v&~15:v;
+static int wireInput(int v,int want,int skipped){
+ if((v&CAST_CODE)==CAST_CODE)v&=~15;
+ if(cool&&!skipped)cool--;
+ if(!want||!enableFlash||!(autoDir&256)||cool||skipped||out[me]||
+    (v&96)||(input[me]&32)||!flashReady(pl[me]))return v;
+ cool=delay+4;
+ return (v&(16|128))|CAST_CODE;
 }
 static int decodeInput(int i,int b){
  request[i]=(b&CAST_CODE)==CAST_CODE;

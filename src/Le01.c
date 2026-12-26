@@ -49,9 +49,32 @@ static volatile LONG *net;
 static int seed=191,delay=4,guestDraw,ready,play,hash;
 #define POWER(p) INT(BODY(p),0x7c)
 #define BONUS(p) INT(p,0x248)
-static int out[4],leader,teamScore,mode,units=2;
+static int out[4],leader,teamScore,mode,units=2,assistKey=96,autoDir=-1;
 static int previousStage,autosteps;
+typedef int (*Pilot)(Obj,Obj,int,int,int);
+static Pilot steer;
+typedef void (*SetQueue)(int*,int);
+static SetQueue sendQueue;
 #include "Flash.h"
+#ifdef FLASHQA
+static void (*fixture)(int);
+#endif
+static void plugin(){
+ wchar_t path[MAX_PATH];
+ DWORD length=GetEnvironmentVariableW(L"LEN_PILOT",path,MAX_PATH);
+ if(length>=MAX_PATH)ExitProcess(27);
+ if(length){
+    HMODULE h=LoadLibraryW(path);
+    if(h)steer=(Pilot)GetProcAddress(h,"Plan");
+    if(!steer)ExitProcess(27);
+    enableFlash=GetPrivateProfileIntW(L"Control",L"AutoFlash",1,L".\\Pilot.ini")!=0;
+#ifdef FLASHQA
+    fixture=(void(*)(int))GetProcAddress(h,"Fixture");
+#endif
+    sendQueue=(SetQueue)GetProcAddress(h,"Queue");
+    assistKey=GetPrivateProfileIntW(L"Control",L"HoldKey",96,L".\\Pilot.ini");
+ }
+}
 static int active(){
  DWORD pid=0;GetWindowThreadProcessId(GetForegroundWindow(),&pid);
  return pid==GetCurrentProcessId();
@@ -92,7 +115,7 @@ EXPORT void THIS LePickup(Obj p,int kind);
 static void resetTeam(){
  memset(recall,0,sizeof(recall));
  clearFlash();resetDrops();resetGrazes();
- memset(out,0,sizeof(out));leader=0;hash=teamScore=steps=0;previousStage=-1;play=0;
+ memset(out,0,sizeof(out));leader=0;hash=teamScore=steps=0;previousStage=-1;autoDir=-1;play=0;
 }
 static void distribute(){
  int gain=0,bonus=0;
@@ -112,7 +135,7 @@ static void clearShots(Obj p){
 }
 
 static void init(){
-
+ plugin();
  wchar_t options[80];
  if(GetEnvironmentVariableW(L"LEN_LOCAL",options,80)){
    int team=0;
@@ -166,7 +189,7 @@ EXPORT int LeTitle(const wchar_t *name){
  if(focusMode>=82&&focusMode<=85){n=focusMode==85?4:focusMode-80;units=focusMode==85?3:n*2;}
  swprintf(title,240,L"Le01 card QA %lu",(unsigned long)GetCurrentProcessId());
 #else
- if(n==1)swprintf(title,240,L"%.160ls   /   LenCoop",name);
+ if(n==1)swprintf(title,240,L"%.160ls   /   LenPilot",name);
  else swprintf(title,240,L"%.160ls   /   LenCoop %dP - %d",name,me+1,n);
 #endif
  return ((int(*)(const wchar_t*))A(0x53b0f0))(title);
@@ -322,12 +345,18 @@ EXPORT void THIS LeInput(Obj o){
  v=regressPoll(o,skipped,v);
 #endif
  if(n>1)memcpy(raw,o+4,sizeof(raw));
-#ifdef CONTINUEQA
- v=teamInput(v);
+ int want=active()&&steer&&play&&autoDir>=0&&(GetAsyncKeyState(assistKey)&0x8000);
+#ifdef QA
+ if(steer&&play&&autoDir>=0&&steps>0)want=1;
 #endif
- int wire=wireInput(v);
+ if(want){v=(v&~15)|(autoDir&15);autosteps++;}
+#ifdef CONTINUEQA
+ v=teamInput(v);want=0;
+#endif
+ int wire=wireInput(v,want,skipTick());
  if(net)exchange(wire,skipped);else if(n==1){
     request[0]=(wire&CAST_CODE)==CAST_CODE;
+    if(want)for(int j=0;j<4;j++){int k=INT(pad,0x84+4*j);if((unsigned)k<16)INT(pad,4+4*k)=(v>>j)&1;}
 #ifdef QA
     buttons(0,v);setpad(0);
 #endif
@@ -347,7 +376,7 @@ EXPORT Obj THIS LeCreate(Obj o,Obj rect,int pick,int difficulty){
  teamScore=SCORE(pl[0]);return pl[0];
 }
 EXPORT void THIS LeEnd(Obj p){
- world=NULL;play=0;
+ world=NULL;play=0;autoDir=-1;
  for(int i=n-1;i>0;i--)if(pl[i]){
    N(0x4be640,pl[i]);((void(*)(Obj))A(0x6c88c9))(pl[i]);pl[i]=NULL;
  }
@@ -372,7 +401,7 @@ EXPORT void THIS LeWorld(Obj w){
     (INT(w,0x110)==2||INT(w,0x110)==3)){
     // Let state 6 run Le01's own continue routine on the next movement
     // tick. It restores stock, power, effects and each ship's bomb count.
-    leader=0;teamScore=0;play=0;
+    leader=0;teamScore=0;autoDir=-1;play=0;
     clearFlash();resetDrops();
     for(int i=0;i<n;i++){
        Obj p=pl[i];out[i]=0;p[0x242]=0;p[0x243]=0;
@@ -392,7 +421,7 @@ EXPORT void THIS LeStage(Obj p){
  for(int i=0;i<n;i++){
     N(0x4c55b0,pl[i]);regroup(i);if(out[i])STATE(pl[i])=6;
  }
- clearFlash();resetDrops();resetGrazes();previousStage=-1;
+ clearFlash();resetDrops();resetGrazes();previousStage=-1;autoDir=-1;
 }
 static void report(int i){
  Obj p=pl[i],pt=POS(p),shots=PTR(p,8);
@@ -490,6 +519,9 @@ EXPORT void THIS LeBoss(Obj manager){
 #endif
  previousStage=INT(b,0x44);
 }
+#ifdef FLASHQA
+#include "../test/FlashCases.h"
+#endif
 EXPORT void THIS LeHit(Obj w){
  Obj start=PTR(w,0);
  if(n==1){
@@ -549,7 +581,32 @@ EXPORT void THIS LeHit(Obj w){
 #ifdef QA
  if(steps<6)trace("final %d %d %x boss=%d hp=%d\n",frame,steps,h,INT(boss,8),INT(boss,0x58));
 #endif
-
+ int queued=net?delay:0;
+ if(steer&&!out[me]&&sendQueue&&net){
+    int pending[8];
+    // The network advances every input poll. Only commands landing on
+    // movement ticks survive the native slowdown divider.
+    static int lastMoveFrame;
+    int div=INT(A(0xee063c),0);
+    // The divider can stay set during normal play. Require the observed
+    // interval to agree before counting a future poll as skipped.
+    if(steps<=1||frame-lastMoveFrame!=div||skipTick())div=1;
+    lastMoveFrame=frame;
+    queued=0;
+    for(int j=0;j<delay;j++){
+      int f=frame-delay+1+j;
+      if(div>1&&(j+1)%div!=0)continue;
+      int slot=256+3*(me*128+(f&127));
+      int word=f>0&&net[slot]==f?net[slot+1]:0;
+      pending[queued++]=(word&CAST_CODE)==CAST_CODE?word&~CAST_CODE:word;
+    }
+    sendQueue(pending,queued);
+ }
+#ifdef FLASHQA
+ flashTests();
+#endif
+ if(steer&&!out[me])autoDir=steer(w,pl[me],queued,(input[me]&128)!=0,steps);
+ else autoDir=-1;
 }
 static void blend(int alpha){((int(*)(int,int))A(0x4ecdd0))(alpha?1:0,alpha);}
 EXPORT int LeBody(float x,float y,double scale,double angle,int graph,int transparent,int flip){
