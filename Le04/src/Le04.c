@@ -43,33 +43,10 @@ static void setpad(int i){
 }
 static volatile LONG *net;
 static int seed=191,delay=4,guestDraw,ready,play,hash;
-static int out[4],leader,teamScore,mode,units=2,assistKey=96,autoDir=-1;
-typedef int (*Pilot)(Obj,Obj,int,int,int);
-static Pilot steer;
-typedef void (*SetQueue)(int*,int);
-static SetQueue sendQueue;
-static int cast[4],cool,enableFlash=1;
+static int out[4],leader,teamScore,mode,units=2;
+static int cast[4];
 #define FLASH 47
 static int decodeInput(int j,int v){cast[j]=(v&FLASH)==FLASH;return cast[j]?v&~FLASH:v;}
-#ifdef FLASHQA
-static void (*fixture)(int);
-#endif
-static void plugin(){
- wchar_t path[MAX_PATH];
- DWORD length=GetEnvironmentVariableW(L"LEN_PILOT",path,MAX_PATH);
- if(length>=MAX_PATH)ExitProcess(27);
- if(length){
-    HMODULE h=LoadLibraryW(path);
-    if(h)steer=(Pilot)GetProcAddress(h,"Plan");
-    if(!steer)ExitProcess(27);
-    enableFlash=GetPrivateProfileIntW(L"Control",L"AutoFlash",1,L".\\Pilot.ini")!=0;
-#ifdef FLASHQA
-    fixture=(void(*)(int))GetProcAddress(h,"Fixture");
-#endif
-    sendQueue=(SetQueue)GetProcAddress(h,"Queue");
-    assistKey=GetPrivateProfileIntW(L"Control",L"HoldKey",96,L".\\Pilot.ini");
- }
-}
 static int active(){
  DWORD pid=0;GetWindowThreadProcessId(GetForegroundWindow(),&pid);
  return pid==GetCurrentProcessId();
@@ -86,7 +63,7 @@ static int validShip(int i,int v){
  return a>=1&&a<=13&&b>=1&&b<=13&&c>=1&&c<=13&&a!=b&&a!=c&&b!=c;
 }
 static void init(){
- plugin();
+
  wchar_t options[80];
  if(GetEnvironmentVariableW(L"LEN_LOCAL",options,80)){
    int team=0;
@@ -156,7 +133,7 @@ EXPORT int LeTitle(const wchar_t *name){
  }
  lobbyId[0]=0;init();
 
- if(n==1)swprintf(title,240,L"%.160ls   /   LenPilot04",name);
+ if(n==1)swprintf(title,240,L"%.160ls   /   LenCoop",name);
  else swprintf(title,240,L"%.160ls   /   LenCoop %dP - %d",name,me+1,n);
 
  return ((int(*)(const wchar_t*))A(0x6cfee0))(title);
@@ -202,7 +179,6 @@ static int slot;
 #define HP(p) INT(BODY(p),0xb4)
 #define SH(p) INT(BODY(p),0xc0)
 #define POW(p) INT(BODY(p),0xa4)
-static int usePilot;
 // Le04 advances one logical tick per input poll. A vertical blank on a
 // high-refresh monitor is shorter than the game's 1/60 s reference tick.
 // Use absolute deadlines to include rendering and network wait time.
@@ -249,7 +225,7 @@ EXPORT void THIS LeInput(Obj o){
 #ifndef QA
  windowInput(h,NULL);
 #endif
- static int raw[64];if((n>1||steer)&&frame)memcpy(o+20,raw,256);
+ static int raw[64];if(n>1&&frame)memcpy(o+20,raw,256);
  if(n>1||hiddenCheck)*A(0x2fafec8)=0;
  N(0x407220,o);frame++;
  memcpy(raw,o+20,256);
@@ -265,7 +241,7 @@ EXPORT void THIS LeInput(Obj o){
     ExitProcess(0);
  }
 #endif
- int b=physical(o),skip=skipTick();usePilot=steer&&active()&&(GetAsyncKeyState(assistKey)&0x8000);
+ int b=physical(o),skip=skipTick();
 #ifdef QA
  if(frame<=3||frame%30==0)trace("frame %d steps %d q %d %d %d %d\n",frame,steps,INT(o,0x114),INT(o,0x124),INT(o,0x128),INT(o,0x130));
  b=!steps?(frame%16==0?16:frame>260&&frame%53==0?1:0):16|((steps/80+me)%2?2:4);
@@ -273,13 +249,10 @@ EXPORT void THIS LeInput(Obj o){
  if(getenv("LEN_QA_SAME")&&steps)b=16|((steps/80)%2?2:4);
  if(world&&steps&&INT(world,0x7af8)!=2)b=frame%7==0?16:0;
  if(getenv("LEN_QA_LONG")?(frame>=18700||steps>=16500):(frame>=4600||steps>=3600))ExitProcess(steps?0:32);
- usePilot=steer!=NULL;
+
 #endif
 
- if(usePilot&&autoDir>=0)b=(b&~15)|(autoDir&15);
- if(!skip&&cool)cool--;
  if((b&FLASH)==FLASH)b&=~15;
- if(!skip&&enableFlash&&usePilot&&autoDir>=0&&(autoDir&256)&&!(b&96)&&!(input[me]&32)&&!cool){b=(b&144)|FLASH;cool=delay+4;}
  if(net)exchange(b,skip);
  else if(!skip){
  buttons(0,decodeInput(0,b));
@@ -288,7 +261,7 @@ EXPORT void THIS LeInput(Obj o){
  if(n>1)buttons(1,getenv("LEN_QA_SAME")?b:steps?16|((steps/80)%2?4:2):0);
 #endif
  }
- if(n>1||usePilot||hiddenCheck){
+ if(n>1||hiddenCheck){
  setpad(0);
  int keymap[]={208,203,205,200,44,45,1,42};
  for(int i=0;i<8;i++){int k=INT(pad,0x114+4*i);if((unsigned)k<16)INT(A(0x2fb4e84),keymap[i]*4)=held[0][k];}
@@ -321,7 +294,7 @@ EXPORT int LeSeed(int old){
 typedef Obj(THIS *CreateFn)(Obj,Obj,int,int,int,int,int);
 static unsigned revivals;
 EXPORT Obj THIS LeCreate(Obj o,Obj rect,int a,int b,int c,int d,int e){
- revivals=0;resetGrazes();steps=0;autoDir=-1;hash=teamScore=cool=leader=0;memset(cast,0,sizeof(cast));
+ revivals=0;resetGrazes();steps=0;hash=teamScore=leader=0;memset(cast,0,sizeof(cast));
  trace("make %d %d %d %d %d\n",a,b,c,d,e);
  for(int i=0;i<n;i++){
  Obj q=i?((Obj(*)(int))A(0x864674))(0x520):o;
@@ -338,7 +311,7 @@ if(i){
 }
 EXPORT void THIS LeEnd(Obj p){
  for(int i=n-1;i>=0;i--){N(0x611760,pl[i]);if(i)((void(*)(Obj))A(0x863ab4))(pl[i]);pl[i]=NULL;}
- steps=hash=0;world=NULL;autoDir=-1;
+ steps=hash=0;world=NULL;
 }
 EXPORT void THIS LeWorld(Obj w){world=w;
  int credits=INT(BODY(pl[0]),0xa0),before=INT(w,0x7af8);
@@ -459,21 +432,7 @@ EXPORT void THIS LeHit(Obj w){
       h=h*31+HP(pl[j]);h=h*31+SH(pl[j]);
     }
  }
- hash=h;autoDir=-1;
- if(usePilot&&!out[me]&&INT(w,0x7af8)==2){
- int ahead=0,cmd[8]={0};
- if(net&&sendQueue){
- static int prev;int div=frame-prev;prev=frame;
- if(div<1||div>8||!(*A(0x2fb0238)))div=1;
- for(int j=0;j<delay;j++){
- if((j+1)%div)continue;
- int f=frame-delay+j+1,k=256+3*(me*128+(f&127));int v=f>0&&net[k]==f?net[k+1]:0;
- cmd[ahead++]=(v&FLASH)==FLASH?v&~FLASH:v;
- }
- sendQueue(cmd,ahead);
- }
- autoDir=steer(w,pl[me],ahead,(input[me]&128)!=0,steps);
- }
+ hash=h;
 }
 // The engine submits the host's three effect layers before LeDraw.
 EXPORT void THIS LeFx(Obj q){if(!out[0])N(0x629080,q);}
@@ -512,7 +471,7 @@ EXPORT void THIS LeAction(Obj p){
  int slow=p[0x498],old=INT(pad,20+4*k);p[0x498]=0;INT(pad,20+4*k)=1;
  N(0x623070,p);
  INT(pad,20+4*k)=old;p[0x498]=slow;
- trace("auto-flash %d %d gauge%d bomb%d\n",steps,slot,INT(BODY(p),0x90),BOMB(p));
+ trace("remote-flash %d %d gauge%d bomb%d\n",steps,slot,INT(BODY(p),0x90),BOMB(p));
 }
 EXPORT void THIS LeRoute(Obj w){
  PTR(w,0)=pl[leader];N(0x63ed40,w);PTR(w,0)=pl[0];

@@ -47,7 +47,7 @@ static class Launch {
        if(File.Exists(from)&&(!solo||item!=Save||!File.Exists(dest)))File.Copy(from,dest,true);
     }
     var si=new ProcessStartInfo(Path.Combine(dir,"Le01Coop.exe")){WorkingDirectory=dir,UseShellExecute=false};
-    foreach(string s in new[]{"LEN_LOCAL","LEN_ROOM","LEN_PILOT","LEN_MENU"})si.EnvironmentVariables.Remove(s);
+    foreach(string s in new[]{"LEN_LOCAL","LEN_ROOM","LEN_MENU"})si.EnvironmentVariables.Remove(s);
     si.EnvironmentVariables.Remove("LEN_CHECK");
     if(quiet){
        si.EnvironmentVariables["LEN_CHECK"]="1";
@@ -56,12 +56,6 @@ static class Launch {
     if(menu!=null)si.EnvironmentVariables["LEN_MENU"]=menu;
     if(local!=null)si.EnvironmentVariables["LEN_LOCAL"]=local;
     if(room!=null)si.EnvironmentVariables["LEN_ROOM"]=@"Local\LenCoop_"+room;
-    string pilot=Path.Combine(Root,@"LenPilot\LePilot.dll");
-    if(File.Exists(pilot)){
-       si.EnvironmentVariables["LEN_PILOT"]=pilot;
-       string config=Path.Combine(Root,@"LenPilot\Pilot.ini");
-       if(File.Exists(config))File.Copy(config,Path.Combine(dir,"Pilot.ini"),true);
-    }else if(solo)throw new IOException("缺少 LenPilot\\LePilot.dll，请重新解压。");
     return Process.Start(si);
  }
  public static string Result(int code){
@@ -69,7 +63,6 @@ static class Launch {
       case 0:return "游戏已结束。";
       case 28:return "房间界面超时，请重新打开联机入口。";
       case 29:return "无法找到游戏窗口。";
-      case 27:return "可选模块加载失败，请检查解压是否完整及安装路径长度。";
       case 25:return "队友退出或 45 秒内没有收到同步帧，请重新组队。";
       case 26:return "战斗数据不同步，请核对游戏和联机版本。";
       default:return "游戏退出，错误码 0x"+code.ToString("X8")+"。请核对游戏目录和版本。";
@@ -95,7 +88,7 @@ static class Launch {
  public static int Smoke(bool solo){
    using(Process p=Start(null,solo?"1,1,2":"2,33,4",solo,null,true)){
      try{
-     string marker=solo?"LenPilot":"LenCoop";int time=Environment.TickCount;
+     string marker="LenCoop";int time=Environment.TickCount;
      while(!p.HasExited&&(uint)(Environment.TickCount-time)<12000){Thread.Sleep(300);p.Refresh();if(p.HasExited)return 1;if(TestWindow(p).Contains(marker))break;}
      if(p.HasExited||!TestWindow(p).Contains(marker))return 1;
      Thread.Sleep(3500);p.Refresh();if(p.HasExited||!p.Responding)return 2;
@@ -104,15 +97,4 @@ static class Launch {
      }finally{if(!p.HasExited){TestWindow(p,true);if(!p.WaitForExit(3000))p.Kill();}}
    }
  }
-#if SOLO
- [STAThread] static int Main(string[] args){
-   Environment.CurrentDirectory=AppDomain.CurrentDomain.BaseDirectory;
-   try{
-     using(new FileStream("play.lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None)){
-       if(args.Length==1&&args[0]=="--check")return Smoke(true);
-       using(Process p=Start(null,"1,1,2",true)){p.WaitForExit();if(p.ExitCode!=0)MessageBox.Show(Result(p.ExitCode));return p.ExitCode;}
-     }
-   }catch(Exception e){MessageBox.Show(e.Message,"无现里 · 走位测试");return 1;}
- }
-#endif
 }
